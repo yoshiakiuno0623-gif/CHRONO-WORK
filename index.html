@@ -31,16 +31,18 @@ body{min-height:100vh;background:linear-gradient(150deg,#05090F 0%,#09111E 50%,#
 .nav-btn.ind:hover,.nav-btn.ind.on{background:rgba(99,102,241,.1);border-color:var(--indigo);color:var(--indigo)}
 
 /* ACTIVE BAR */
-#active-bar{display:none;align-items:center;gap:10px;background:linear-gradient(rgba(245,158,11,.05),rgba(245,158,11,.05)),rgba(5,9,15,.96);border-bottom:1px solid rgba(245,158,11,.18);padding:10px 14px;position:sticky;top:49px;z-index:190;overflow:hidden}
-#active-bar.show{display:flex}
+#active-bar{display:none;background:linear-gradient(rgba(245,158,11,.05),rgba(245,158,11,.05)),rgba(5,9,15,.96);border-bottom:1px solid rgba(245,158,11,.18);padding:6px 14px;position:sticky;top:49px;z-index:190}
+#active-bar.show{display:block}
 #ab-scan{position:absolute;bottom:0;left:0;right:0;height:1px;background:linear-gradient(90deg,transparent,rgba(245,158,11,.5),transparent);animation:scan 2.4s linear infinite}
-#ab-accent{width:4px;height:36px;border-radius:2px;flex-shrink:0}
-#ab-info{flex:1;min-width:0}
-#ab-name{font-size:14px;font-weight:700;color:#F1F5F9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#ab-sub{display:flex;gap:8px;align-items:center;margin-top:2px;flex-wrap:wrap}
-#ab-elapsed{font-size:22px;font-weight:700;color:var(--amber);font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums;flex-shrink:0}
-#ab-stop{padding:8px 14px;background:rgba(239,68,68,.1);border:1px solid rgba(239,68,68,.4);border-radius:6px;color:#F87171;font-size:11px;letter-spacing:.08em;cursor:pointer;font-family:inherit;font-weight:700;flex-shrink:0;transition:all .15s}
-#ab-stop:hover,#ab-stop:active{background:rgba(239,68,68,.2)}
+#ab-list{display:grid;gap:3px;max-height:min(168px,24dvh);overflow:auto}
+.ab-row{display:flex;align-items:center;gap:10px}
+.ab-info{flex:1;min-width:0;text-align:left;background:none;border:0;border-left:4px solid var(--task-color);border-radius:4px;padding:4px 7px;color:inherit;font:inherit;cursor:pointer}
+.ab-info[aria-pressed="true"],.ab-info:hover{background:var(--amber-lo)}
+.ab-name{display:block;font-size:14px;font-weight:700;color:#F1F5F9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ab-sub{display:block;margin-top:2px;color:var(--slate);font-size:10px}
+.ab-elapsed{font-size:22px;font-weight:700;color:var(--amber);font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums;flex-shrink:0}
+.ab-stop{padding:8px 14px;background:rgba(239,68,68,.1);border:1px solid rgba(239,68,68,.4);border-radius:6px;color:#F87171;font-size:11px;letter-spacing:.08em;cursor:pointer;font-family:inherit;font-weight:700;flex-shrink:0;transition:all .15s}
+.ab-stop:hover,.ab-stop:active{background:rgba(239,68,68,.2)}
 
 /* STOP DOCK（稼働中に画面下部へ固定表示する停止バー） */
 #stop-dock{display:none;position:fixed;left:0;right:0;bottom:0;z-index:400;background:rgba(5,9,15,.94);backdrop-filter:blur(16px);border-top:1px solid rgba(245,158,11,.25);padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px));align-items:center;gap:14px}
@@ -323,13 +325,7 @@ input[type=date].inp{color-scheme:dark;cursor:pointer}
 <!-- ACTIVE BAR -->
 <div id="active-bar">
   <div id="ab-scan"></div>
-  <div id="ab-accent"></div>
-  <div id="ab-info">
-    <div id="ab-name"></div>
-    <div id="ab-sub"></div>
-  </div>
-  <div id="ab-elapsed">00:00</div>
-  <button id="ab-stop">■ STOP</button>
+  <div id="ab-list" role="group" aria-label="計測中のタスク"></div>
 </div>
 
 <!-- GENRE EDITOR -->
@@ -871,27 +867,43 @@ function ngrp(){
 }
 ngrp();
 let presets=(()=>{try{return JSON.parse(localStorage.getItem(LS_P)||'null')||DP;}catch{return DP;}})();
-let active=null, elapsed=0, timerID=null, editPID=null, curView='tasks';
-// リロード時: 計測中だったactiveを復元（またはtasksに組み込む）
-(()=>{
+let runningTasks=[], selectedTaskId=null, timerID=null, editPID=null, curView='tasks';
+// 旧形式の単一タスクも、リロード後にそのまま復元する
+function restoreRunningTasks(){
+  let recovered=false;
   try{
     const saved=JSON.parse(localStorage.getItem(LS_A)||'null');
-    if(!saved)return;
-    const ageMs=Date.now()-saved.startTime;
-    // 10時間以上経過している場合は異常値とみなしtasksに組み込み
-    if(ageMs>36000000){
-      // 既にtasksに同IDが存在しなければ追加
-      if(!tasks.find(t=>t.id===saved.id)){
-        tasks.unshift({...saved,endTime:saved.startTime+saved._elapsed,endDate:new Date(saved.startTime+saved._elapsed).toISOString(),duration:saved._elapsed||ageMs});
+    const entries=Array.isArray(saved)?saved:(saved?[saved]:[]);
+    const now=Date.now();
+    for(const entry of entries){
+      if(!entry?.id||!Number.isFinite(entry.startTime)||tasks.some(t=>t.id===entry.id)||runningTasks.some(t=>t.id===entry.id))continue;
+      const {_elapsed,...task}=entry;
+      const age=elapsedFor(task,now);
+      // 10時間を超えた計測は、最後に保存した経過時刻でログに戻す
+      if(age>36000000){
+        const duration=Number.isFinite(_elapsed)?Math.max(0,Math.min(_elapsed,age)):age;
+        recordTask(task,task.startTime+duration);
+        recovered=true;
+      } else {
+        runningTasks.push(task);
       }
-      localStorage.removeItem(LS_A);
-    } else {
-      // 通常復元: activeを再開
-      active={...saved};
-      delete active._elapsed;
     }
-  }catch(e){localStorage.removeItem(LS_A);}
-})();
+  }catch(e){console.warn('CHRONO WORK: 計測の復元に失敗',e);}
+  if(recovered)sv();
+  else saveRunningTasks();
+}
+
+let lastRunningSave=0;
+function saveRunningTasks(now=Date.now()){
+  try{
+    if(runningTasks.length){
+      localStorage.setItem(LS_A,JSON.stringify(runningTasks.map(t=>({...t,_elapsed:elapsedFor(t,now)}))));
+    } else {
+      localStorage.removeItem(LS_A);
+    }
+    lastRunningSave=now;
+  }catch(e){console.warn('CHRONO WORK: 計測の保存に失敗',e);}
+}
 
 function sv(){
   // localStorageに即時保存（オフラインバッファ）
@@ -900,15 +912,33 @@ function sv(){
     localStorage.setItem(LS_G,JSON.stringify(genres));
     localStorage.setItem(LS_GR,JSON.stringify(groups));
     localStorage.setItem(LS_P,JSON.stringify(presets));
-    if(active){localStorage.setItem(LS_A,JSON.stringify({...active,_elapsed:Date.now()-active.startTime}));}
-    else{localStorage.removeItem(LS_A);}
   }catch(e){console.warn('CHRONO WORK: LS保存失敗',e);}
+  saveRunningTasks();
   // Supabaseにも非同期保存
   if(SB_ENABLED&&SB_USER) sbSave().catch(e=>console.warn('sbSave fail',e));
 }
 function gbi(id){return genres.find(g=>g.id===id)||{id:"?",label:id,color:"#64748B"};}
 // 大分類ごとの合計 [{gr,t}]（並びは大分類の順）
 function grTotals(list){const ts={};list.forEach(t=>{const k=grOf(t.genre).id;ts[k]=(ts[k]||0)+t.duration;});return groups.map(gr=>({gr,t:ts[gr.id]||0}));}
+// 経過区間を重ねて、同じ時間帯を一度だけ集計する
+function measuredTime(list){
+  const intervals=list.map(t=>[Date.parse(t.startDate),t.duration]).sort((a,b)=>a[0]-b[0]);
+  let total=0,previousEnd=-Infinity;
+  for(const [start,duration] of intervals){
+    if(!Number.isFinite(start)){
+      total+=duration;
+      continue;
+    }
+    const end=start+duration;
+    total+=Math.max(0,end-Math.max(start,previousEnd));
+    previousEnd=Math.max(previousEnd,end);
+  }
+  return total;
+}
+function timeTotalNote(list,total){
+  const measured=measuredTime(list);
+  return measured<total?'延べ・重複除外 '+fd(measured):'';
+}
 function grChips(list,cls){return grTotals(list).map(({gr,t})=>`<div class="${cls}"${t?'':' style="opacity:.4"'}><div class="tg-lbl">${eh(gr.label)}</div><div class="tg-val">${fd(t)}</div></div>`).join('');}
 function grOf(gid){const g=genres.find(x=>x.id===gid);return groups.find(x=>g&&x.id===g.parent)||{id:'?',label:'未分類'};}
 function pc(p){return gbi(p.genre).color;}
@@ -937,71 +967,125 @@ function clk(){
 }
 
 // ACTIVE
-// 経過時間表示の一括更新（上部アクティブバー＋下部停止ドック）
-function updElapsed(){
-  const s=fd(elapsed);
-  document.getElementById('ab-elapsed').textContent=s;
-  document.getElementById('sd-elapsed').textContent=s;
+function selectedTask(){return runningTasks.find(t=>t.id===selectedTaskId);}
+function elapsedFor(task,now=Date.now()){return Math.max(0,now-task.startTime);}
+function runningRecords(now=Date.now()){
+  return runningTasks.map(t=>({...t,duration:elapsedFor(t,now)}));
+}
+function todayRecords(now=Date.now()){
+  const today=tid();
+  return [...ttasks(),...runningRecords(now).filter(t=>dstr(t.startDate)===today)];
+}
+function setSelectedTask(id){
+  if(selectedTaskId===id)return;
+  closeActiveStartEdit();
+  selectedTaskId=id;
+}
+function updateRunningDisplay(){
+  const now=Date.now();
+  if(now-lastRunningSave>=5000)saveRunningTasks(now);
+  document.querySelectorAll('#ab-list .ab-row').forEach((row,i)=>{
+    row.querySelector('.ab-elapsed').textContent=fd(elapsedFor(runningTasks[i],now));
+  });
+  const selected=selectedTask();
+  if(selected)document.getElementById('sd-elapsed').textContent=fd(elapsedFor(selected,now));
+  renderTbar();
+  if(curView==='tasks')updatePresetTimes(now);
 }
 function startP(pid){
-  const p=presets.find(x=>x.id===pid);if(!p)return;
-  if(active)stopTask();
-  const _now=Date.now();
-  active={id:'t_'+_now+'_'+Math.random().toString(36).slice(2,7),presetId:pid,name:p.name,genre:p.genre,startTime:_now,startDate:new Date().toISOString()};
-  sv(); // activeをlocalStorageに即保存
-  elapsed=0;clearInterval(timerID);
-  timerID=setInterval(()=>{
-    elapsed=Date.now()-active.startTime;
-    updElapsed();
-    renderTbar();
-    if(curView==='tasks')renderPL();
-  },200);
+  const p=presets.find(x=>x.id===pid);
+  if(p)startRunningTask(p.id,p.name,p.genre);
+}
+function startRunningTask(presetId,name,genre,startTime=Date.now()){
+  // 同じプリセットをログから再実行したときは既存の計測を選ぶ
+  const existing=runningTasks.find(t=>presetId?t.presetId===presetId:
+    !t.presetId&&t.name===name&&t.genre===genre);
+  if(existing){
+    setSelectedTask(existing.id);
+    renderAB();
+    return;
+  }
+  const id='t_'+startTime+'_'+Math.random().toString(36).slice(2,7);
+  runningTasks.push({id,presetId,name,genre,startTime,startDate:new Date(startTime).toISOString()});
+  setSelectedTask(id);
+  sv();
+  renderRunningState();
+}
+function recordTask(task,end){
+  const endTime=Math.max(task.startTime,end);
+  const rec={...task,endTime,endDate:new Date(endTime).toISOString(),duration:endTime-task.startTime};
+  const i=tasks.findIndex(t=>t.id===task.id);
+  if(i>=0)tasks[i]=rec;
+  else tasks.push(rec);
+  tasks.sort((a,b)=>Date.parse(b.startDate)-Date.parse(a.startDate));
+}
+function renderRunningState(){
+  if(runningTasks.length&&!timerID)timerID=setInterval(updateRunningDisplay,500);
+  if(!runningTasks.length){
+    clearInterval(timerID);
+    timerID=null;
+  }
   renderAB();renderPL();renderTbar();
 }
-function stopTask(){
-  if(!active)return;
-  clearInterval(timerID);
-  const e=Date.now();
-  // 同IDが既にtasksに存在する場合は上書き更新（二重登録防止）
-  const dup=tasks.findIndex(t=>t.id===active.id);
-  const rec={...active,endTime:e,endDate:new Date().toISOString(),duration:e-active.startTime};
-  if(dup>=0){tasks[dup]=rec;}else{tasks.unshift(rec);}
-  active=null;elapsed=0;
-  localStorage.removeItem(LS_A);
+function removeRunningTask(id){
+  runningTasks=runningTasks.filter(t=>t.id!==id);
+  if(selectedTaskId===id)setSelectedTask(runningTasks.at(-1)?.id??null);
+}
+function stopTask(id=selectedTaskId){
+  const task=runningTasks.find(t=>t.id===id);
+  if(!task)return;
+  recordTask(task,Date.now());
+  removeRunningTask(id);
   sv();
-  flash();renderAB();renderPL();renderTbar();ubadge();renderTodayLog();
+  renderRunningState();
+  renderRecordedChange();
+}
+function renderRecordedChange(){
+  ubadge();flash();renderTodayLog();
   if(curView==='log')renderLog();
+  if(curView==='export')uexp();
 }
-// 稼働中タスクの「次」にあたるプリセット（タスクリストの並び順で1つ下）
-function nextPreset(){
-  if(!active||!active.presetId)return null;
-  const i=presets.findIndex(p=>p.id===active.presetId);
-  if(i<0||i+1>=presets.length)return null;
-  return presets[i+1];
+function nextPreset(task=selectedTask()){
+  if(!task?.presetId)return null;
+  const i=presets.findIndex(p=>p.id===task.presetId);
+  return i>=0?presets[i+1]:null;
 }
-// 停止して次のタスクへ（TaskChuteの「次へスキップ」相当）
+// 「次へ」は選択中のタスクだけを止める。次が計測中なら、その計測を選ぶ
 function nextTask(){
-  const nx=nextPreset();
-  if(!nx)return;
-  startP(nx.id); // startP内で現在のタスクをstopTaskしてから開始する
+  const task=selectedTask(),next=nextPreset(task);
+  if(!next)return;
+  const now=Date.now();
+  recordTask(task,now);
+  removeRunningTask(task.id);
+  const existing=runningTasks.find(t=>t.presetId===next.id);
+  if(existing){
+    setSelectedTask(existing.id);
+    sv();
+    renderRunningState();
+  } else {
+    startRunningTask(next.id,next.name,next.genre,now);
+  }
+  renderRecordedChange();
   sv2('tasks');
 }
 // 記録せずに取り消す（押し間違いの復旧用）
 function cancelTask(){
-  if(!active)return;
-  if(elapsed>=60000&&!confirm(`「${active.name}」の計測を記録せずに取り消しますか？\n（${fd(elapsed)} 分の記録は残りません）`))return;
-  clearInterval(timerID);
-  active=null;elapsed=0;
-  localStorage.removeItem(LS_A);
+  const task=selectedTask();
+  if(!task)return;
+  const elapsed=elapsedFor(task);
+  if(elapsed>=60000&&!confirm('「'+task.name+'」の計測を記録せずに取り消しますか？\n（'+fd(elapsed)+' の記録は残りません）'))return;
+  removeRunningTask(task.id);
   sv();
-  renderAB();renderPL();renderTbar();
+  renderRunningState();
 }
 // ── 稼働中タスクの開始時刻をインライン修正（開始ボタンの押し忘れ・押し遅れの補正） ──
 function openActiveStartEdit(){
-  if(!active)return;
+  const task=selectedTask();
+  if(!task)return;
   const chip=document.getElementById('sd-start'),inp=document.getElementById('sd-start-inp');
   chip.style.display='none';
-  inp.value=dateToHM(active.startDate);
+  inp.value=dateToHM(task.startDate);
+  inp.dataset.taskId=task.id;
   inp.classList.add('show');
   inp.dataset.aborted='';
   setTimeout(()=>{inp.focus();inp.select();},0);
@@ -1009,10 +1093,12 @@ function openActiveStartEdit(){
 function closeActiveStartEdit(){
   document.getElementById('sd-start-inp').classList.remove('show');
   document.getElementById('sd-start').style.display='';
+  document.getElementById('sd-err').classList.remove('show');
 }
 function commitActiveStart(){
   const inp=document.getElementById('sd-start-inp'),err=document.getElementById('sd-err');
-  if(!active||!inp.classList.contains('show')||inp.dataset.aborted==='1')return;
+  const task=selectedTask();
+  if(!task||inp.dataset.taskId!==task.id||!inp.classList.contains('show')||inp.dataset.aborted==='1')return;
   const norm=normalizeTime(inp.value);
   if(norm===null){
     err.textContent='時刻が無効です（例: 0930 または 09:30）';err.classList.add('show');
@@ -1025,12 +1111,11 @@ function commitActiveStart(){
   // 未来になる場合は「直近のその時刻」＝前日とみなす（日をまたいで計測中のケース）
   if(sd.getTime()>now)sd=new Date(sd.getTime()-86400000);
   err.classList.remove('show');err.textContent='';
-  active.startTime=sd.getTime();
-  active.startDate=sd.toISOString();
-  elapsed=now-active.startTime;
+  task.startTime=sd.getTime();
+  task.startDate=sd.toISOString();
   closeActiveStartEdit();
   sv();
-  updElapsed();renderAB();renderTbar();renderPL();
+  renderAB();renderTbar();renderPL();
 }
 // TODAYバーの固定位置＝ヘッダー＋（計測中なら）アクティブバーの高さ
 function setTbarTop(){
@@ -1042,52 +1127,74 @@ window.addEventListener('resize',setTbarTop);
 function renderAB(){
   const bar=document.getElementById('active-bar');
   const dock=document.getElementById('stop-dock');
-  if(!active){
-    bar.classList.remove('show');
-    dock.classList.remove('show');
-    document.body.classList.remove('running');
-    setTbarTop();
-    return;
+  const list=document.getElementById('ab-list');
+  const selected=selectedTask();
+  const scrollTop=list.scrollTop;
+  const now=Date.now();
+  list.replaceChildren();
+  for(const task of runningTasks){
+    const row=document.createElement('div');
+    row.className='ab-row';
+    row.innerHTML='<button type="button" class="ab-info"><span class="ab-name"></span><span class="ab-sub"></span></button>'
+      +'<span class="ab-elapsed"></span><button type="button" class="ab-stop">■ STOP</button>';
+    const button=row.querySelector('.ab-info');
+    const g=gbi(task.genre);
+    button.style.setProperty('--task-color',g.color);
+    button.setAttribute('aria-pressed',String(task===selected));
+    button.title='停止ドックで「'+task.name+'」を操作';
+    row.querySelector('.ab-name').textContent=task.name;
+    row.querySelector('.ab-sub').innerHTML=bdg(g)+' '+ft(task.startDate)+' 〜';
+    row.querySelector('.ab-elapsed').textContent=fd(elapsedFor(task,now));
+    const stop=row.querySelector('.ab-stop');
+    stop.setAttribute('aria-label','「'+task.name+'」を停止');
+    stop.addEventListener('click',()=>stopTask(task.id));
+    button.addEventListener('click',()=>{
+      setSelectedTask(task.id);
+      renderAB();
+      list.querySelector('[aria-pressed="true"]').focus({preventScroll:true});
+    });
+    list.appendChild(row);
   }
-  const g=gbi(active.genre);
-  document.getElementById('ab-accent').style.background=g.color;
-  document.getElementById('ab-name').textContent=active.name;
-  document.getElementById('ab-sub').innerHTML=bdg(g)+`<span style="font-size:10px;color:var(--slate);margin-left:4px">${ft(active.startDate)} 〜</span>`;
-  document.getElementById('ab-elapsed').textContent=fd(elapsed);
-  bar.classList.add('show');
+  bar.classList.toggle('show',!!selected);
+  dock.classList.toggle('show',!!selected);
+  document.body.classList.toggle('running',!!selected);
+  list.scrollTop=scrollTop;
   setTbarTop();
-  // 停止ドック
-  document.getElementById('sd-name').textContent=active.name;
-  document.getElementById('sd-genre').innerHTML=bdg(g);
-  // 編集中は上書きしない（入力中に値が戻るのを防ぐ）
+  if(!selected)return;
+  document.getElementById('sd-name').textContent=selected.name;
+  document.getElementById('sd-genre').innerHTML=bdg(gbi(selected.genre));
   if(!document.getElementById('sd-start-inp').classList.contains('show')){
-    document.getElementById('sd-start').textContent=dateToHM(active.startDate);
+    document.getElementById('sd-start').textContent=dateToHM(selected.startDate);
   }
-  document.getElementById('sd-elapsed').textContent=fd(elapsed);
+  document.getElementById('sd-elapsed').textContent=fd(elapsedFor(selected,now));
   // 「次へ」は次のプリセットがあるときだけ押せる
   const nx=nextPreset(),nb=document.getElementById('sd-next');
   nb.disabled=!nx;
   nb.style.opacity=nx?'1':'.35';
   nb.style.cursor=nx?'pointer':'default';
   nb.title=nx?`停止して「${nx.name}」を開始`:'次のタスクがありません';
-  dock.classList.add('show');
-  document.body.classList.add('running');
 }
 
 // PRESET LIST
 // ── DRAG STATE ──
 let dragId=null, dragEl=null;
 
+function updatePresetTimes(now=Date.now()){
+  const totals=new Map();
+  for(const t of todayRecords(now)){
+    if(t.presetId)totals.set(t.presetId,(totals.get(t.presetId)||0)+t.duration);
+  }
+  document.querySelectorAll('#preset-list .prow').forEach(row=>{
+    const duration=totals.get(row.dataset.pid)||0;
+    row.querySelector('.pr-today').textContent=duration?fd(duration):'';
+  });
+}
 function renderPL(){
   const el=document.getElementById('preset-list');
   el.innerHTML='';
   if(!presets.length){el.innerHTML='<div class="empty"><div class="empty-i">◎</div>タスクがありません</div>';return;}
-  const tots={};
-  ttasks().forEach(t=>{if(t.presetId)tots[t.presetId]=(tots[t.presetId]||0)+t.duration;});
-  if(active)tots[active.presetId]=(tots[active.presetId]||0)+elapsed;
-
   presets.forEach(p=>{
-    const g=gbi(p.genre),run=active&&active.presetId===p.id,tms=tots[p.id]||0;
+    const g=gbi(p.genre),run=runningTasks.find(t=>t.presetId===p.id);
     const col=pc(p);
     const row=document.createElement('div');
     row.className='prow'+(run?' running':'');
@@ -1097,26 +1204,28 @@ function renderPL(){
       <div class="pr-handle" title="ドラッグして並び替え"><span></span><span></span><span></span></div>
       <button class="pr-play${run?' running':''}" style="border-color:${col};color:${col}">
         ${run
-          ?`<svg viewBox="0 0 14 14" fill="${col}"><rect x="2" y="2" width="4" height="10" rx="1"/><rect x="8" y="2" width="4" height="10" rx="1"/></svg>`
+          ?`<svg viewBox="0 0 14 14" fill="${col}"><rect x="3" y="3" width="8" height="8" rx="1"/></svg>`
           :`<svg viewBox="0 0 14 14" fill="${col}"><polygon points="3,2 12,7 3,12"/></svg>`}
       </button>
       <div class="pr-info">
         <div class="pr-name" style="color:${col}dd">${eh(p.name)}</div>
         <div class="pr-genre">${bdg(g)}</div>
       </div>
-      <div class="pr-today" style="color:${tms>0?col:'var(--slate-dim)'}">${tms>0?fd(tms):''}</div>
+      <div class="pr-today" style="color:${col}"></div>
       <div class="pr-acts">
         <button class="pr-ico" title="編集">✎</button>
         <button class="pr-ico del" title="削除">✕</button>
       </div>`;
 
     // ── PLAY ──
-    row.querySelector('.pr-play').addEventListener('click',()=>{if(run)stopTask();else startP(p.id);});
+    const play=row.querySelector('.pr-play');
+    play.setAttribute('aria-label','「'+p.name+'」を'+(run?'停止':'開始'));
+    play.addEventListener('click',()=>{if(run)stopTask(run.id);else startP(p.id);});
 
     // ── EDIT / DELETE ──
     row.querySelector('.pr-ico:not(.del)').addEventListener('click',()=>openEdit(p.id));
     row.querySelector('.pr-ico.del').addEventListener('click',()=>{
-      if(confirm(`「${p.name}」を削除しますか？`)){const _pid=p.id;presets=presets.filter(x=>x.id!==_pid);if(SB_ENABLED&&SB_USER)sbDeletePreset(_pid).catch(e=>console.warn('sbDeletePreset fail',e));sv();renderPL();rgs();}
+      if(confirm(`「${p.name}」を削除しますか？`)){const _pid=p.id;presets=presets.filter(x=>x.id!==_pid);if(SB_ENABLED&&SB_USER)sbDeletePreset(_pid).catch(e=>console.warn('sbDeletePreset fail',e));sv();renderPL();renderAB();rgs();}
     });
 
     // ── DRAG (mouse) ──
@@ -1151,7 +1260,7 @@ function renderPL(){
       const [moved]=presets.splice(fromIdx,1);
       toIdx=presets.findIndex(x=>x.id===p.id);
       presets.splice(insertBefore?toIdx:toIdx+1,0,moved);
-      sv(); renderPL();
+      sv(); renderPL();renderAB();
     });
 
     // ── TOUCH DRAG ──
@@ -1202,11 +1311,12 @@ function renderPL(){
         }
       }
       dragId=null; dragEl=null;
-      renderPL();
+      renderPL();renderAB();
     });
 
     el.appendChild(row);
   });
+  updatePresetTimes();
 }
 
 // EDIT MODAL
@@ -1231,12 +1341,12 @@ function saveEdit(){
   if(!n)return;
   presets=presets.map(p=>p.id===editPID?{...p,name:n,genre:gv,color:null}:p);
   // このタスクの記録で分類が違うものがあれば、まとめて付け替えるか確認する（記録は開始時の分類を持つため）
-  const pid=editPID,diff=tasks.filter(t=>t.presetId===pid&&t.genre!==gv),actDiff=active&&active.presetId===pid&&active.genre!==gv;
-  if(diff.length||actDiff){
+  const pid=editPID;
+  const diff=[...tasks,...runningTasks].filter(t=>t.presetId===pid&&t.genre!==gv);
+  if(diff.length){
     const g=gbi(gv),nToday=diff.filter(t=>dstr(t.startDate)===tid()).length;
-    if(confirm(`このタスクのこれまでの記録 ${diff.length+(actDiff?1:0)}件（うち今日 ${nToday+(actDiff?1:0)}件）の分類も「${grOf(gv).label} › ${g.label}」に変えますか？\n\nキャンセルすると、これまでの記録はそのままで、これからの記録だけ新しい分類になります。`)){
-      tasks=tasks.map(t=>t.presetId===pid?{...t,genre:gv}:t);
-      if(actDiff)active={...active,genre:gv};
+    if(confirm(`このタスクのこれまでの記録 ${diff.length}件（うち今日 ${nToday}件）の分類も「${grOf(gv).label} › ${g.label}」に変えますか？\n\nキャンセルすると、これまでの記録はそのままで、これからの記録だけ新しい分類になります。`)){
+      diff.forEach(t=>{t.genre=gv;});
     }
   }
   sv();closeModal();renderPL();renderAB();renderTbar();renderTodayLog();
@@ -1311,11 +1421,11 @@ function renderLog(){
   // サマリーバー
   const dsEl=document.getElementById('log-date-summary');
   if(tt.length){
-    const tot=tt.reduce((a,t)=>a+t.duration,0);
+    const tot=tt.reduce((a,t)=>a+t.duration,0),note=timeTotalNote(tt,tot);
     const d=new Date(logDate);
     const dlbl=d.toLocaleDateString('ja-JP',{month:'long',day:'numeric',weekday:'short'});
     dsEl.style.display='flex';
-    dsEl.innerHTML=`<span style="font-size:11px;color:var(--slate)">${dlbl}</span><span class="lds-total">${fd(tot)}</span><span id="lds-grp" style="display:flex;gap:14px;flex-wrap:wrap;padding-left:12px;border-left:1px solid rgba(245,158,11,.2)">${grChips(tt,'tg')}</span><span class="lds-cnt">${tt.length} tasks</span>`;
+    dsEl.innerHTML=`<span style="font-size:11px;color:var(--slate)">${dlbl}</span><span class="lds-total">${fd(tot)}</span>${note?'<span class="lds-cnt">'+note+'</span>':''}<span id="lds-grp" style="display:flex;gap:14px;flex-wrap:wrap;padding-left:12px;border-left:1px solid rgba(245,158,11,.2)">${grChips(tt,'tg')}</span><span class="lds-cnt">${tt.length} tasks</span>`;
   } else {
     dsEl.style.display='none';
   }
@@ -1398,30 +1508,9 @@ function makeLogRow(t,refresh){
     row.querySelector('.lr-replay').addEventListener('click',()=>{
       // プリセットに対応するものがあればそれを使う、なければ名前・ジャンルで即START
       const matchPreset=presets.find(p=>p.id===t.presetId||(p.name===t.name&&p.genre===t.genre));
-      if(matchPreset){
-        sv2('tasks'); // TASKSタブに戻る
-        startP(matchPreset.id);
-      } else {
-        // プリセットにない場合: 一時的なactiveを作成して即START
-        if(active)stopTask();
-        const _now=Date.now();
-        active={
-          id:'t_'+_now+'_'+Math.random().toString(36).slice(2,7),
-          presetId:null, name:t.name, genre:t.genre,
-          startTime:_now, startDate:new Date().toISOString()
-        };
-        elapsed=0;clearInterval(timerID);
-        timerID=setInterval(()=>{
-          elapsed=Date.now()-active.startTime;
-          sv();
-          updElapsed();
-          renderTbar();
-          if(curView==='tasks')renderPL();
-        },200);
-        sv();
-        renderAB();renderTbar();
-        sv2('tasks'); // TASKSタブに戻る
-      }
+      sv2('tasks');
+      if(matchPreset)startP(matchPreset.id);
+      else startRunningTask(null,t.name,t.genre);
     });
 
     // ── 削除 ──
@@ -1639,11 +1728,10 @@ function shiftLogDate(delta){
 
 // TODAY BAR
 function renderTbar(){
-  const tt=ttasks();
-  const all=[...tt,...(active?[{...active,duration:elapsed}]:[])];
-  const tot=all.reduce((a,t)=>a+t.duration,0);
+  const all=todayRecords();
+  const tot=all.reduce((a,t)=>a+t.duration,0),note=timeTotalNote(all,tot);
   // SUMMARYと同じく、今日の合計の横に大分類ごとの合計をカードで並べる（記録0件の日も0:00で出す）
-  document.getElementById('tbar-cards').innerHTML=`<div class="tcard tot"><div class="tg-lbl">TODAY</div><div class="tg-val" style="color:var(--amber)">${fd(tot)}</div><div class="ssub">${all.length} tasks</div></div>`
+  document.getElementById('tbar-cards').innerHTML=`<div class="tcard tot"><div class="tg-lbl">TODAY</div><div class="tg-val" style="color:var(--amber)">${fd(tot)}</div><div class="ssub">${all.length} tasks</div>${note?'<div class="ssub">'+note+'</div>':''}</div>`
     +grTotals(all).map(({gr,t})=>`<div class="tcard"${t?'':' style="opacity:.45"'}><div class="tg-lbl">${eh(gr.label)}</div><div class="tg-val" style="color:var(--text)">${fd(t)}</div><div class="ssub">${tot?Math.round(t/tot*100):0}%</div></div>`).join('');
   const gb=document.getElementById('gbar');gb.innerHTML='';gb.style.display=tot?'flex':'none';
   const ts={};all.forEach(t=>{ts[t.genre]=(ts[t.genre]||0)+t.duration;});
@@ -1701,22 +1789,23 @@ function getSumRange(){
 function renderSum(){
   const {from,to}=getSumRange();
   // 「1日の開始時刻」を反映するため、生の時刻ではなく日バケット（dstr）で範囲判定する
-  let rangeTasks=tasks.filter(t=>{const k=dstr(t.startDate);return k>=from&&k<=to;});
-  // アクティブ中タスクも含める（today範囲の場合）
-  const incActive=active&&dstr(active.startDate)>=from&&dstr(active.startDate)<=to;
-  if(incActive) rangeTasks=[{...active,duration:elapsed},...rangeTasks];
+  const rangeTasks=[...tasks,...runningRecords()].filter(t=>{
+    const day=dstr(t.startDate);
+    return day>=from&&day<=to;
+  });
   const tot=rangeTasks.reduce((a,t)=>a+t.duration,0);
   // 活動日数
   const activeDays=new Set(rangeTasks.map(t=>dstr(t.startDate))).size;
   // 期間ラベル
   const rl=document.getElementById('sum-range-label');
   if(sumDays===0){rl.textContent=from+' （今日）';}
-  else{rl.textContent=from+' 〜 '+to+' （'+rangeTasks.filter(t=>t.id).length+' tasks・'+activeDays+' days）';}
+  else{rl.textContent=from+' 〜 '+to+' （'+rangeTasks.length+' tasks・'+activeDays+' days）';}
   // KPI
   document.getElementById('s-today').textContent=fd(tot);
   document.getElementById('sum-grp').innerHTML=grTotals(rangeTasks).map(({gr,t})=>`<div class="scard"${t?'':' style="opacity:.45"'}><div class="slbl" style="margin-bottom:4px">${eh(gr.label)}</div><div class="sval" style="color:var(--text)">${fd(t)}</div><div class="ssub">${tot?Math.round(t/tot*100):0}%</div></div>`).join('');
-  document.getElementById('s-today-sub').textContent=rangeTasks.filter(t=>t.id).length+(incActive?1:0)+' tasks';
-  document.getElementById('s-tasks').textContent=rangeTasks.filter(t=>t.id).length+(incActive?1:0);
+  const note=timeTotalNote(rangeTasks,tot);
+  document.getElementById('s-today-sub').textContent=rangeTasks.length+' tasks'+(note?' ／ '+note:'');
+  document.getElementById('s-tasks').textContent=rangeTasks.length;
   document.getElementById('s-tasks-sub').textContent='件';
   document.getElementById('s-time').textContent=activeDays;
   // 1日平均：記録のある日（稼働日）で割る。土日など記録ゼロの日は分母に入れない
@@ -1870,7 +1959,7 @@ function rgRow(el,g){
     const moveRow=document.createElement('div');
     moveRow.style.cssText='display:none;align-items:center;gap:6px;flex-wrap:wrap;padding:0 0 8px 44px;font-size:11px;color:var(--text-mid)';
     rm.addEventListener('click',()=>{
-      const nT=tasks.filter(t=>t.genre===g.id).length+(active&&active.genre===g.id?1:0);
+      const nT=[...tasks,...runningTasks].filter(t=>t.genre===g.id).length;
       const nP=presets.filter(p=>p.genre===g.id).length;
       if(!nT&&!nP){
         if(confirm(`ジャンル「${g.label}」を削除しますか？`))delGenre(g.id,null);
@@ -1952,7 +2041,7 @@ function delGenre(gid,to){
   if(to){
     tasks=tasks.map(t=>t.genre===gid?{...t,genre:to}:t);
     presets=presets.map(p=>p.genre===gid?{...p,genre:to}:p);
-    if(active&&active.genre===gid)active={...active,genre:to};
+    runningTasks.forEach(t=>{if(t.genre===gid)t.genre=to;});
   }
   genres=genres.filter(x=>x.id!==gid);
   if(SB_ENABLED&&SB_USER)sbDeleteGenre(gid).catch(e=>console.warn('sbDeleteGenre fail',e));
@@ -2007,20 +2096,9 @@ function initApp(){
   const today=tid();
   document.getElementById('exp-from').value=today;
   document.getElementById('exp-to').value=today;
-  rgs();rg();renderPL();renderTbar();renderTodayLog();ubadge();clk();
-  // リロード後のactive復元: タイマー再開
-  if(active){
-    elapsed=Date.now()-active.startTime;
-    clearInterval(timerID);
-    timerID=setInterval(()=>{
-      elapsed=Date.now()-active.startTime;
-      sv(); // 定期的にactiveを保存（クラッシュ対策）
-      updElapsed();
-      renderTbar();
-      if(curView==='tasks')renderPL();
-    },200);
-    renderAB();
-  }
+  restoreRunningTasks();
+  setSelectedTask(runningTasks.at(-1)?.id??null);
+  rgs();rg();renderRunningState();renderTodayLog();ubadge();clk();
   setInterval(()=>{clk();if(curView==='summary')renderSum();},1000);
 
   document.querySelectorAll('.tab-btn').forEach(b=>b.addEventListener('click',()=>sv2(b.dataset.v)));
@@ -2051,8 +2129,7 @@ function initApp(){
   });
   document.getElementById('np-add').addEventListener('click',addP);
   document.getElementById('np-name').addEventListener('keydown',e=>{if(e.key==='Enter')addP();});
-  document.getElementById('ab-stop').addEventListener('click',stopTask);
-  document.getElementById('sd-stop').addEventListener('click',stopTask);
+  document.getElementById('sd-stop').addEventListener('click',()=>stopTask());
   document.getElementById('sd-next').addEventListener('click',nextTask);
   document.getElementById('sd-cancel').addEventListener('click',cancelTask);
   // 稼働中タスクの開始時刻編集
@@ -2062,14 +2139,13 @@ function initApp(){
     if(e.key==='Enter'){e.preventDefault();commitActiveStart();}
     if(e.key==='Escape'){
       sdInp.dataset.aborted='1';closeActiveStartEdit();
-      document.getElementById('sd-err').classList.remove('show');
+      document.getElementById('sd-start').focus();
     }
   });
   sdInp.addEventListener('blur',()=>{
+    const editedTaskId=sdInp.dataset.taskId;
     setTimeout(()=>{
-      if(sdInp.dataset.aborted==='1')return;
-      if(!sdInp.classList.contains('show'))return;
-      commitActiveStart();
+      if(sdInp.dataset.taskId===editedTaskId)commitActiveStart();
     },150);
   });
   document.getElementById('edit-cancel').addEventListener('click',closeModal);
@@ -2154,7 +2230,7 @@ function addP(){
   document.getElementById('np-name').value='';
   document.getElementById('add-form').classList.remove('show');
   document.getElementById('show-add-btn').style.display='';
-  renderPL();
+  renderPL();renderAB();
 }
 </script>
 <!-- STOP DOCK -->
